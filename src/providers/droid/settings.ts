@@ -8,11 +8,10 @@ import {
 } from '../../utils/env';
 import {
   DROID_DEFAULT_MODEL_ID,
-  DROID_DEFAULT_REASONING_LEVEL,
+  DROID_MODEL_DEFAULT_EFFORT,
   DROID_PROVIDER_ID,
   type DroidDiscoveredModel,
   normalizeDroidDiscoveredModels,
-  normalizeDroidReasoningLevel,
   normalizeDroidVisibleModels,
   normalizeRawModelId,
 } from './models';
@@ -26,6 +25,7 @@ export interface DroidProviderSettings {
   environmentVariables: string;
   modelAliases: Record<string, string>;
   preferredEffortByModel: Record<string, string>;
+  reasoningLevelsByModel: Record<string, string[]>;
   visibleModels: string[];
 }
 
@@ -38,6 +38,7 @@ export const DEFAULT_DROID_PROVIDER_SETTINGS: Readonly<DroidProviderSettings> = 
   environmentVariables: '',
   modelAliases: {},
   preferredEffortByModel: {},
+  reasoningLevelsByModel: {},
   visibleModels: [],
 });
 
@@ -74,6 +75,7 @@ export function getDroidProviderSettings(settings: Record<string, unknown>): Dro
       config.preferredEffortByModel,
       discoveredModels,
     ),
+    reasoningLevelsByModel: normalizeReasoningLevelsByModel(config.reasoningLevelsByModel),
     visibleModels: normalizeDroidVisibleModels(config.visibleModels, discoveredModels),
   };
 }
@@ -122,13 +124,11 @@ export function updateDroidProviderSettings(
       normalizeDroidModelAliases(updates.modelAliases ?? current.modelAliases, nextDiscoveredModels),
       nextVisibleModels,
     ),
-    preferredEffortByModel: pruneStringMapToModels(
-      normalizeDroidPreferredEffortByModel(
-        updates.preferredEffortByModel ?? current.preferredEffortByModel,
-        nextDiscoveredModels,
-      ),
-      nextVisibleModels,
+    preferredEffortByModel: normalizeDroidPreferredEffortByModel(
+      updates.preferredEffortByModel ?? current.preferredEffortByModel,
+      nextDiscoveredModels,
     ),
+    reasoningLevelsByModel: normalizeReasoningLevelsByModel(updates.reasoningLevelsByModel ?? current.reasoningLevelsByModel),
     visibleModels: nextVisibleModels,
   };
 
@@ -141,6 +141,7 @@ export function updateDroidProviderSettings(
     environmentVariables: next.environmentVariables,
     modelAliases: next.modelAliases,
     preferredEffortByModel: next.preferredEffortByModel,
+    reasoningLevelsByModel: next.reasoningLevelsByModel,
     visibleModels: next.visibleModels,
   });
 
@@ -215,9 +216,9 @@ function normalizeDroidPreferredEffortByModel(
       continue;
     }
 
-    const normalizedEffort = normalizeDroidReasoningLevel(effort);
-    if (normalizedEffort !== DROID_DEFAULT_REASONING_LEVEL) {
-      normalized[rawId] = normalizedEffort;
+    if (typeof effort === 'string' && /^[a-z][a-z\d_-]*$/.test(effort)
+      && effort !== DROID_MODEL_DEFAULT_EFFORT) {
+      normalized[rawId] = effort;
     }
   }
 
@@ -240,4 +241,21 @@ function pruneStringMapToModels(
     }
   }
   return pruned;
+}
+
+function normalizeReasoningLevelsByModel(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+
+  const entries: Array<[string, string[]]> = [];
+  for (const [model, levels] of Object.entries(value)) {
+    if (Array.isArray(levels)) {
+      entries.push([normalizeRawModelId(model), [...new Set(levels.filter(
+        (level): level is string => typeof level === 'string' && /^[a-z][a-z\d_-]*$/.test(level)
+          && level !== DROID_MODEL_DEFAULT_EFFORT,
+      ))]]);
+    }
+  }
+  return Object.fromEntries(entries);
 }

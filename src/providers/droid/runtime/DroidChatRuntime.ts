@@ -61,6 +61,7 @@ import {
   decodeDroidModelId,
   DROID_DEFAULT_MODEL_ID,
   DROID_DEFAULT_REASONING_LEVEL,
+  DROID_MODEL_DEFAULT_EFFORT,
   DROID_PROVIDER_ID,
   encodeDroidModelId,
   isDroidModelSelectionId,
@@ -507,7 +508,7 @@ export class DroidChatRuntime implements ChatRuntime {
     if (shouldPassDroidModelToCli(params.model)) {
       args.push('-m', params.model!);
     }
-    if (params.effort !== DROID_DEFAULT_REASONING_LEVEL) {
+    if (params.effort !== DROID_MODEL_DEFAULT_EFFORT) {
       args.push('-r', params.effort);
     }
     if (params.permissionMode === 'yolo') {
@@ -595,7 +596,9 @@ export class DroidChatRuntime implements ChatRuntime {
 
   private async authenticate(initResponse: AcpInitializeResponse): Promise<void> {
     const methods = initResponse.authMethods ?? [];
-    if (methods.length === 0) {
+    if (methods.length === 0 || methods.every(method => (
+      method.id === 'device-pairing' || method.id === 'factory-api-key'
+    ))) {
       return;
     }
 
@@ -660,7 +663,10 @@ export class DroidChatRuntime implements ChatRuntime {
         sessionId: response.sessionId,
       });
       return response.sessionId;
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && /authentication required|not authenticated|not logged in/i.test(error.message)) {
+        throw new Error('Droid needs a login. Run `droid` in a terminal to complete device pairing, or set FACTORY_API_KEY in the Droid provider environment.', { cause: error });
+      }
       return null;
     }
   }
@@ -800,17 +806,31 @@ export class DroidChatRuntime implements ChatRuntime {
       rawId: model.id ?? (model as { modelId?: string }).modelId,
     })));
 
-    if (models.length === 0) {
-      return;
-    }
-
     const settingsBag = this.plugin.settings as unknown as Record<string, unknown>;
     const currentSettings = getDroidProviderSettings(settingsBag);
-    if (sameDroidModels(currentSettings.discoveredModels, models)) {
+    const thoughtLevel = extractAcpSessionThoughtLevelState(params);
+    const modelId = acpState.currentModelId;
+    const nextLevels = thoughtLevel.availableLevels.map(level => level.id);
+    let reasoningLevelsByModel = currentSettings.reasoningLevelsByModel;
+    if (modelId && thoughtLevel.configId) {
+      const keys = this.resolveSelectedRawModelId(this.getProviderSettings()) === null
+        ? [modelId, DROID_DEFAULT_MODEL_ID]
+        : [modelId];
+      for (const key of keys) {
+        if (JSON.stringify(reasoningLevelsByModel[key]) !== JSON.stringify(nextLevels)) {
+          reasoningLevelsByModel = { ...reasoningLevelsByModel, [key]: nextLevels };
+        }
+      }
+    }
+    const modelsChanged = models.length > 0 && !sameDroidModels(currentSettings.discoveredModels, models);
+    if (!modelsChanged && reasoningLevelsByModel === currentSettings.reasoningLevelsByModel) {
       return;
     }
 
-    updateDroidProviderSettings(settingsBag, { discoveredModels: models });
+    updateDroidProviderSettings(settingsBag, {
+      ...(modelsChanged ? { discoveredModels: models } : {}),
+      reasoningLevelsByModel,
+    });
     await this.plugin.saveSettings();
     this.refreshModelSelectors();
   }
@@ -848,7 +868,8 @@ export class DroidChatRuntime implements ChatRuntime {
     const targetThoughtLevel = this.resolveSelectedEffort(providerSettings);
     const thoughtLevelState = extractAcpSessionThoughtLevelState({ configOptions });
     if (
-      thoughtLevelState.configId
+      targetThoughtLevel !== DROID_MODEL_DEFAULT_EFFORT
+      && thoughtLevelState.configId
       && thoughtLevelState.currentLevel !== targetThoughtLevel
       && thoughtLevelState.availableLevels.some(level => level.id === targetThoughtLevel)
     ) {
@@ -979,7 +1000,16 @@ export class DroidChatRuntime implements ChatRuntime {
   }
 
   private resolveSelectedEffort(providerSettings: Record<string, unknown>): string {
-    return normalizeDroidReasoningLevel(providerSettings.effortLevel);
+    const modelId = this.resolveSelectedRawModelId(providerSettings) ?? DROID_DEFAULT_MODEL_ID;
+    const settings = getDroidProviderSettings(this.plugin.settings);
+    const projectedEffort = normalizeDroidReasoningLevel(providerSettings.effortLevel);
+    const preferred = settings.preferredEffortByModel[modelId] ?? (
+      projectedEffort === DROID_DEFAULT_REASONING_LEVEL ? DROID_MODEL_DEFAULT_EFFORT : projectedEffort
+    );
+    const levels = settings.reasoningLevelsByModel[modelId];
+    return !Array.isArray(levels) || levels.includes(preferred)
+      ? preferred
+      : DROID_MODEL_DEFAULT_EFFORT;
   }
 
   private resolvePermissionMode(providerSettings: Record<string, unknown>): string {

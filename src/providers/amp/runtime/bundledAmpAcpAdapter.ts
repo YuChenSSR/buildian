@@ -8,7 +8,6 @@ export const BUNDLED_AMP_ACP_ADAPTER_SOURCE = String.raw`
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
-const MODES = ['low', 'medium', 'high', 'ultra'];
 const PERMISSIONS = ['default', 'bypass'];
 const sessions = new Map();
 
@@ -45,18 +44,6 @@ function configOptions(session) {
         { value: 'default', name: 'Default' },
         { value: 'bypass', name: 'Bypass' },
       ],
-    },
-    {
-      type: 'select',
-      id: 'amp-mode',
-      name: 'Amp Mode',
-      description: 'Select the Amp execution mode.',
-      category: 'model',
-      currentValue: session.mode,
-      options: MODES.map((value) => ({
-        value,
-        name: value.charAt(0).toUpperCase() + value.slice(1),
-      })),
     },
   ];
 }
@@ -143,9 +130,15 @@ function emitMessage(message, sessionId) {
 async function runPrompt(params) {
   const session = sessions.get(params.sessionId);
   if (!session) throw new Error('Session not found');
+  if (session.process) throw new Error('Amp is already processing a message');
   const args = [];
   if (session.threadId) args.push('threads', 'continue', session.threadId);
-  args.push('--execute', '--stream-json-thinking', '--mode', session.mode);
+  args.push('--execute', '--stream-json-thinking');
+  const selection = params._meta?.['acp-amp'];
+  if (!session.threadId && typeof selection?.model === 'string') {
+    args.push('--model', selection.model);
+    if (typeof selection.effort === 'string') args.push('--effort', selection.effort);
+  }
   if (session.permission === 'bypass') args.push('--dangerously-allow-all');
 
   const command = process.env.AMP_CLI_PATH || 'amp';
@@ -157,19 +150,22 @@ async function runPrompt(params) {
   });
   session.process = child;
   let stderr = '';
+  let resultError;
   child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+  child.stdin.on('error', (error) => {
+    if (error.code !== 'EPIPE') stderr += '\n' + error.message;
+  });
   const output = createInterface({ input: child.stdout });
   output.on('line', (line) => {
     if (!line.trim()) return;
     try {
       const message = JSON.parse(line);
-      if (!session.threadId && message.session_id) session.threadId = message.session_id;
+      if (!session.threadId && typeof message.session_id === 'string' && /^T-[a-z\d-]+$/i.test(message.session_id)) {
+        session.threadId = message.session_id;
+      }
       if (message.type === 'assistant' || message.type === 'user') emitMessage(message, params.sessionId);
       if (message.type === 'result' && message.is_error) {
-        notify(params.sessionId, {
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'Error: ' + (message.error || 'Amp request failed') },
-        });
+        resultError = message.error || 'Amp request failed';
       }
     } catch (error) {
       stderr += '\nFailed to parse Amp output: ' + String(error);
@@ -179,17 +175,19 @@ async function runPrompt(params) {
 
   const outcome = await new Promise((resolve, reject) => {
     child.once('error', reject);
-    child.once('exit', (code, signal) => resolve({ code, signal }));
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  }).finally(() => {
+    session.process = null;
   });
-  session.process = null;
+  const meta = session.threadId ? { _meta: { ampThreadId: session.threadId } } : {};
   if (session.cancelled) {
     session.cancelled = false;
-    return { stopReason: 'cancelled' };
+    return { stopReason: 'cancelled', ...meta };
   }
-  if (outcome.code !== 0 || outcome.signal) {
-    throw new Error(stderr.trim() || 'Amp exited with code ' + String(outcome.code));
+  if (resultError || outcome.code !== 0 || outcome.signal) {
+    throw new Error(stderr.trim() || resultError || 'Amp exited with code ' + String(outcome.code));
   }
-  return { stopReason: 'end_turn' };
+  return { stopReason: 'end_turn', ...meta };
 }
 
 async function handle(message) {
@@ -198,8 +196,9 @@ async function handle(message) {
   if (method === 'initialize') {
     respond(message.id, {
       protocolVersion: 1,
-      agentInfo: { name: 'buildian-amp-acp', title: 'Buildian Amp ACP', version: '1' },
+      agentInfo: { name: 'buildian-amp-acp', title: 'Buildian Amp ACP', version: '2' },
       agentCapabilities: {
+        loadSession: true,
         promptCapabilities: { image: true, embeddedContext: true },
         mcpCapabilities: { http: false, sse: false },
       },
@@ -207,13 +206,19 @@ async function handle(message) {
     });
     return;
   }
-  if (method === 'session/new' || method === 'newSession') {
-    const sessionId = 'S-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  if (method === 'session/new' || method === 'newSession' || method === 'session/load' || method === 'loadSession') {
+    const resuming = method === 'session/load' || method === 'loadSession';
+    const threadId = resuming ? params._meta?.ampThreadId : null;
+    if (resuming && (typeof threadId !== 'string' || !/^T-[a-z\d-]+$/i.test(threadId))) {
+      throw new Error('No Amp thread ID to resume');
+    }
+    const sessionId = resuming
+      ? params.sessionId
+      : 'S-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
     const session = {
       cwd: params.cwd || process.cwd(),
-      mode: 'medium',
       permission: 'default',
-      threadId: null,
+      threadId,
       process: null,
       cancelled: false,
     };
@@ -228,8 +233,7 @@ async function handle(message) {
   if (method === 'session/set_config_option' || method === 'setSessionConfigOption') {
     const session = sessions.get(params.sessionId);
     if (!session) throw new Error('Session not found');
-    if (params.configId === 'amp-mode' && MODES.includes(params.value)) session.mode = params.value;
-    else if (params.configId === 'permission' && PERMISSIONS.includes(params.value)) session.permission = params.value;
+    if (params.configId === 'permission' && PERMISSIONS.includes(params.value)) session.permission = params.value;
     else throw new Error('Unsupported config option value');
     const options = configOptions(session);
     respond(message.id, { configOptions: options });
@@ -269,7 +273,7 @@ input.on('line', (line) => {
   try {
     const message = JSON.parse(line);
     Promise.resolve(handle(message)).catch((error) => {
-      if (message.id !== undefined) fail(message.id, -32603, 'Internal error', String(error));
+      if (message.id !== undefined) fail(message.id, -32603, error instanceof Error ? error.message : String(error));
     });
   } catch (error) {
     fail(null, -32700, 'Parse error', String(error));

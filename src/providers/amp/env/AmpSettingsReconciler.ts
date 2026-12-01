@@ -3,7 +3,6 @@ import type { ProviderSettingsReconciler } from '../../../core/providers/types';
 import type { Conversation } from '../../../core/types';
 import { parseEnvironmentVariables } from '../../../utils/env';
 import {
-  AMP_MODEL_ID,
   AMP_PROVIDER_ID,
   isAmpModelSelectionId,
   normalizeAmpModelId,
@@ -65,6 +64,7 @@ export const ampSettingsReconciler: ProviderSettingsReconciler = {
       const normalizedModel = normalizeAmpModelId(settings.model);
       if (normalizedModel !== settings.model) {
         settings.model = normalizedModel;
+        settings.effortLevel = '';
         changed = true;
       }
     }
@@ -72,9 +72,9 @@ export const ampSettingsReconciler: ProviderSettingsReconciler = {
     if (
       typeof settings.titleGenerationModel === 'string'
       && isAmpModelSelectionId(settings.titleGenerationModel)
-      && settings.titleGenerationModel !== AMP_MODEL_ID
+      && settings.titleGenerationModel !== normalizeAmpModelId(settings.titleGenerationModel)
     ) {
-      settings.titleGenerationModel = AMP_MODEL_ID;
+      settings.titleGenerationModel = normalizeAmpModelId(settings.titleGenerationModel);
       changed = true;
     }
 

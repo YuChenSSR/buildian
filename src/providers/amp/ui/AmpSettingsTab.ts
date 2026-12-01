@@ -23,7 +23,7 @@ export const ampSettingsTabRenderer: ProviderSettingsTabRenderer = {
 
     new Setting(container)
       .setName('Enable amp agent')
-      .setDesc('Launch amp through the amp-acp adapter. Requires amp CLI login and a paid amp credits balance.')
+      .setDesc('Launch the agent using the bundled bridge or a configured adapter. Sign in from a terminal first.')
       .addToggle((toggle) =>
         toggle
           .setValue(ampSettings.enabled)
@@ -127,7 +127,18 @@ export const ampSettingsTabRenderer: ProviderSettingsTabRenderer = {
 
     new Setting(container)
       .setName('Prerequisites')
-      .setDesc('Install and log in with Amp CLI (`amp login`) and install Node.js 18 or newer. ACP usage consumes paid Amp credits.');
+      .setDesc('Install and log in with the Amp CLI (`amp login`) and install Node.js 18 or newer.');
+
+    new Setting(container)
+      .setName('Additional models')
+      .setDesc('Enter one model ID per line, followed by any supported effort levels separated by spaces. The default follows your CLI settings.')
+      .addTextArea((text) => text
+        .setValue(ampSettings.modelOptions)
+        .onChange(async (value) => {
+          updateAmpProviderSettings(settingsBag, { modelOptions: value });
+          await context.plugin.saveSettings();
+          context.refreshModelSelectors();
+        }));
 
     new Setting(container).setName('Commands').setHeading();
     context.renderHiddenProviderCommandSetting(container, AMP_PROVIDER_ID, {

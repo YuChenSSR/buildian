@@ -11,10 +11,13 @@ export const DROID_PROVIDER_ID = 'droid';
 export const DROID_SYNTHETIC_MODEL_ID = DROID_PROVIDER_ID;
 export const DROID_DEFAULT_MODEL_ID = 'default';
 export const DROID_DEFAULT_REASONING_LEVEL = 'low';
+export const DROID_MODEL_DEFAULT_EFFORT = 'default';
 
 const DROID_MODEL_PREFIX = `${DROID_PROVIDER_ID}:`;
 const DROID_REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-const DROID_REASONING_LABELS: Record<typeof DROID_REASONING_LEVELS[number], string> = {
+const DROID_REASONING_LABELS: Record<string, string> = {
+  dynamic: 'Dynamic',
+  none: 'None',
   high: 'High',
   low: 'Low',
   max: 'Max',
@@ -120,12 +123,18 @@ export function normalizeDroidReasoningLevel(value: unknown): string {
   }
 
   const normalized = normalizeDroidReasoningAlias(value.trim().toLowerCase());
-  return isDroidReasoningLevel(normalized) ? normalized : DROID_DEFAULT_REASONING_LEVEL;
+  return normalized === DROID_MODEL_DEFAULT_EFFORT
+    || normalized === 'dynamic' || normalized === 'none' || isDroidReasoningLevel(normalized)
+    ? normalized
+    : DROID_DEFAULT_REASONING_LEVEL;
 }
 
-export function getDroidReasoningOptions(): ProviderReasoningOption[] {
-  return DROID_REASONING_LEVELS.map((level) => ({
-    label: DROID_REASONING_LABELS[level],
+export function getDroidReasoningOptions(
+  advertisedLevels?: readonly string[],
+): ProviderReasoningOption[] {
+  const levels = advertisedLevels ?? DROID_REASONING_LEVELS;
+  return levels.map(level => ({
+    label: Object.hasOwn(DROID_REASONING_LABELS, level) ? DROID_REASONING_LABELS[level]! : level,
     value: level,
   }));
 }

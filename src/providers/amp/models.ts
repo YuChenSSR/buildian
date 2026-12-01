@@ -1,87 +1,85 @@
-import type { ProviderUIOption } from '../../core/providers/types';
+import type { ProviderReasoningOption, ProviderUIOption } from '../../core/providers/types';
 
 export const AMP_PROVIDER_ID = 'amp';
 export const AMP_MODEL_ID = 'amp';
 export const AMP_MODEL_LABEL = 'Amp';
 export const AMP_CONTEXT_WINDOW = 200_000;
 
-export type AmpAgentMode = 'low' | 'medium' | 'high' | 'ultra';
-
-export const AMP_DEFAULT_MODE: AmpAgentMode = 'medium';
-// Keep the default first because provider projection uses the first option as its fallback.
-export const AMP_AGENT_MODES: readonly AmpAgentMode[] = ['medium', 'low', 'high', 'ultra'];
-
-interface AmpModeDescriptor {
-  description: string;
-  label: string;
+export interface AmpModelSelection {
+  model?: string;
+  effort?: string;
 }
 
-const AMP_MODE_DESCRIPTORS: Record<AmpAgentMode, AmpModeDescriptor> = {
-  high: {
-    description: 'Deep reasoning for hard tasks',
-    label: 'Amp High',
-  },
-  low: {
-    description: 'Fast, low-cost mode for small, well-defined tasks',
-    label: 'Amp Low',
-  },
-  medium: {
-    description: 'Balanced intelligence, speed, and cost for most tasks',
-    label: 'Amp Medium',
-  },
-  ultra: {
-    description: 'Most capable mode for hard, open-ended tasks',
-    label: 'Amp Ultra',
-  },
-};
+const AMP_MODEL_PREFIX = `${AMP_PROVIDER_ID}:`;
+const AMP_LEGACY_SELECTIONS = new Set(['amp', 'amp:amp', 'amp:default', 'amp:low',
+  'amp:medium', 'amp:high', 'amp:ultra', 'amp:smart', 'amp:deep', 'amp:rush', 'amp:large']);
+const AMP_PROVIDER_MODEL_ID = /^[a-z\d][a-z\d._-]*(?:\/[a-z\d][a-z\d._:-]*)+$/i;
 
-const AMP_MODE_PREFIX = `${AMP_PROVIDER_ID}:`;
-
-export function ampModelIdForMode(mode: AmpAgentMode): string {
-  return mode === AMP_DEFAULT_MODE ? AMP_MODEL_ID : `${AMP_MODE_PREFIX}${mode}`;
+function decodeAmpModel(model: string): string | undefined {
+  const id = model.trim();
+  const rawId = id.startsWith(AMP_MODEL_PREFIX) ? id.slice(AMP_MODEL_PREFIX.length) : '';
+  return AMP_PROVIDER_MODEL_ID.test(rawId) ? rawId : undefined;
 }
 
-export function ampModeFromModelId(model: string | null | undefined): AmpAgentMode | null {
-  const trimmed = typeof model === 'string' ? model.trim().toLowerCase() : '';
-  if (
-    !trimmed
-    || trimmed === AMP_PROVIDER_ID
-    || trimmed === AMP_MODEL_ID
-    || trimmed === `${AMP_MODE_PREFIX}default`
-    || trimmed === `${AMP_MODE_PREFIX}${AMP_MODEL_ID}`
-  ) {
-    return AMP_DEFAULT_MODE;
-  }
-  if (trimmed.startsWith(AMP_MODE_PREFIX)) {
-    const candidate = trimmed.slice(AMP_MODE_PREFIX.length);
-    if ((AMP_AGENT_MODES as readonly string[]).includes(candidate)) {
-      return candidate as AmpAgentMode;
+function readAmpModelOptions(value: string): Map<string, string[]> {
+  const models = new Map<string, string[]>();
+  for (const line of value.split(/\r?\n/)) {
+    const [model = '', ...efforts] = line.trim().split(/\s+/);
+    if (AMP_PROVIDER_MODEL_ID.test(model) && !models.has(model)) {
+      models.set(model, [...new Set(efforts.map(effort => effort.toLowerCase())
+        .filter(effort => /^[a-z][a-z\d_-]*$/.test(effort) && effort !== 'default'))]);
     }
   }
-  return null;
+  return models;
 }
 
 export function isAmpModelSelectionId(model: string): boolean {
-  return ampModeFromModelId(model) !== null;
+  return AMP_LEGACY_SELECTIONS.has(model.trim().toLowerCase()) || Boolean(decodeAmpModel(model));
 }
 
 export function normalizeAmpModelId(model: string | null | undefined): string {
-  const mode = ampModeFromModelId(model);
-  if (mode) {
-    return ampModelIdForMode(mode);
+  const id = model?.trim() || AMP_MODEL_ID;
+  return AMP_LEGACY_SELECTIONS.has(id.toLowerCase()) ? AMP_MODEL_ID : id;
+}
+
+export function resolveAmpModelSelection(
+  model: string | null | undefined,
+  effort?: string,
+  modelOptions = '',
+): AmpModelSelection {
+  const rawId = decodeAmpModel(model ?? '');
+  if (!rawId) {
+    return {};
   }
-  const trimmed = typeof model === 'string' ? model.trim() : '';
-  return trimmed || AMP_MODEL_ID;
+
+  const normalizedEffort = effort?.trim().toLowerCase();
+  return normalizedEffort && readAmpModelOptions(modelOptions).get(rawId)?.includes(normalizedEffort)
+    ? { model: rawId, effort: normalizedEffort }
+    : { model: rawId };
 }
 
-export function resolveAmpAgentMode(model: string | null | undefined): AmpAgentMode {
-  return ampModeFromModelId(model) ?? AMP_DEFAULT_MODE;
+export function buildAmpModelOptions(modelOptions = ''): ProviderUIOption[] {
+  return [
+    {
+      description: 'Use the model selected by the Amp CLI',
+      label: 'Amp Default',
+      value: AMP_MODEL_ID,
+    },
+    ...Array.from(readAmpModelOptions(modelOptions).keys(), (id) => ({
+      label: id,
+      value: `${AMP_MODEL_PREFIX}${id}`,
+    })),
+  ];
 }
 
-export function buildAmpModelOptions(): ProviderUIOption[] {
-  return AMP_AGENT_MODES.map((mode) => ({
-    description: AMP_MODE_DESCRIPTORS[mode].description,
-    label: AMP_MODE_DESCRIPTORS[mode].label,
-    value: ampModelIdForMode(mode),
-  }));
+export function getAmpReasoningOptions(model: string, modelOptions: string): ProviderReasoningOption[] {
+  const rawId = decodeAmpModel(model);
+  const efforts = rawId ? readAmpModelOptions(modelOptions).get(rawId) : undefined;
+  if (!efforts?.length) {
+    return [];
+  }
+  return [
+    { label: 'Model default', value: 'default' },
+    ...efforts.map(effort => ({ label: effort, value: effort })),
+  ];
 }

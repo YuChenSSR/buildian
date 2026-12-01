@@ -133,7 +133,7 @@ export const droidSettingsTabRenderer: ProviderSettingsTabRenderer = {
 
     new Setting(container)
       .setName('Authentication')
-      .setDesc('Droid uses its browser login flow. If prompted, choose the web login option and complete authorization in your browser.');
+      .setDesc('Complete device pairing from the terminal or provide an API key in the environment settings below.');
 
     new Setting(container).setName('Models').setHeading();
 
@@ -282,8 +282,8 @@ export const droidSettingsTabRenderer: ProviderSettingsTabRenderer = {
       scope: `provider:${DROID_PROVIDER_ID}`,
       heading: 'Environment',
       name: 'CLI environment',
-      desc: 'Runtime-specific variables only. Use this for PATH, proxy, certificate, and CLI-specific configuration. Authentication should use Droid web login.',
-      placeholder: 'HTTPS_PROXY=http://127.0.0.1:7890\nNODE_EXTRA_CA_CERTS=/path/to/cert.pem',
+      desc: 'Set runtime variables for the API key, PATH, proxy, or certificates.',
+      placeholder: 'FACTORY_API_KEY=...\nHTTPS_PROXY=http://127.0.0.1:7890\nNODE_EXTRA_CA_CERTS=/path/to/cert.pem',
       renderCustomContextLimits: (target) => context.renderCustomContextLimits(target, DROID_PROVIDER_ID),
     });
   },

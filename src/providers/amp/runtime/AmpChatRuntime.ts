@@ -52,20 +52,21 @@ import {
   type AcpWriteTextFileRequest,
   buildAcpUsageInfo,
   extractAcpSessionModeState,
+  extractAcpSessionThoughtLevelState,
   flattenAcpSessionConfigSelectOptions,
 } from '../../acp';
 import { AMP_PROVIDER_CAPABILITIES } from '../capabilities';
 import {
   AMP_MODEL_ID,
   AMP_PROVIDER_ID,
-  type AmpAgentMode,
+  type AmpModelSelection,
   isAmpModelSelectionId,
   normalizeAmpModelId,
-  resolveAmpAgentMode,
+  resolveAmpModelSelection,
 } from '../models';
 import { getAmpProviderSettings } from '../settings';
 import type { AmpProviderState } from '../types';
-import { getAmpState } from '../types';
+import { getAmpState, isAmpThreadId } from '../types';
 import { buildAmpAcpAdapterArgs } from './AmpCliResolver';
 import { stageAmpImageAttachments } from './AmpImageStaging';
 import { buildAmpPromptBlocks, buildAmpPromptText } from './buildAmpPrompt';
@@ -145,6 +146,7 @@ export class AmpChatRuntime implements ChatRuntime {
   private readonly readyListeners = new Set<(ready: boolean) => void>();
   private currentSessionConfigKey: string | null = null;
   private sessionId: string | null = null;
+  private threadId: string | null = null;
   private sessionInvalidated = false;
   private readonly sessionCwds = new Map<string, string>();
   private readonly sessionUpdateNormalizer = new AcpSessionUpdateNormalizer();
@@ -183,6 +185,7 @@ export class AmpChatRuntime implements ChatRuntime {
   ): void {
     if (!conversation) {
       this.sessionId = null;
+      this.threadId = null;
       this.loadedSessionId = null;
       this.sessionInvalidated = false;
       this.agentVersion = null;
@@ -199,6 +202,7 @@ export class AmpChatRuntime implements ChatRuntime {
     }
     this.sessionId = nextSessionId;
     const state = getAmpState(conversation.providerState);
+    this.threadId = state.threadId ?? null;
     this.agentVersion = state.agentVersion ?? this.agentVersion;
     this.currentSessionConfigKey = state.sessionConfigKey ?? null;
   }
@@ -221,7 +225,7 @@ export class AmpChatRuntime implements ChatRuntime {
     );
     const requestMeta = this.resolveAmpRequestMeta(providerSettings);
     const launchSpec = this.buildLaunchSpec({
-      agentMode: requestMeta.mode,
+      selection: requestMeta,
       command: resolvedCliPath,
       cwd,
       envText,
@@ -247,10 +251,10 @@ export class AmpChatRuntime implements ChatRuntime {
       await this.shutdownProcess();
       await this.startProcess(launchSpec);
       this.currentLaunchKey = launchSpec.launchKey;
-      this.currentSessionConfigKey = launchSpec.sessionConfigKey;
       this.loadedSessionId = null;
     }
 
+    this.currentSessionConfigKey = launchSpec.sessionConfigKey;
     const targetSessionId = this.sessionId;
     if (targetSessionId) {
       if (this.loadedSessionId !== targetSessionId) {
@@ -335,6 +339,10 @@ export class AmpChatRuntime implements ChatRuntime {
     }).then((response) => {
       if (response.userMessageId) {
         this.currentTurnMetadata.userMessageId = response.userMessageId;
+      }
+      const threadId = response._meta?.ampThreadId;
+      if (this.sessionId === sessionId && isAmpThreadId(threadId)) {
+        this.threadId = threadId;
       }
       this.promptUsage = response.usage ?? null;
 
@@ -461,6 +469,7 @@ export class AmpChatRuntime implements ChatRuntime {
       ...(this.agentVersion || existingState?.agentVersion
         ? { agentVersion: this.agentVersion ?? existingState?.agentVersion }
         : {}),
+      ...(this.threadId && this.sessionId ? { threadId: this.threadId } : {}),
       ...(this.currentSessionConfigKey
         ? { sessionConfigKey: this.currentSessionConfigKey }
         : {}),
@@ -493,7 +502,7 @@ export class AmpChatRuntime implements ChatRuntime {
   }
 
   private buildLaunchSpec(params: {
-    agentMode: string;
+    selection: AmpModelSelection;
     command: string;
     cwd: string;
     envText: string;
@@ -524,11 +533,9 @@ export class AmpChatRuntime implements ChatRuntime {
         cwd: params.cwd,
         envText: params.envText,
       }),
-      // Amp binds its mode when a thread is created, so a change must start a
-      // fresh session. Folding it into this key triggers invalidation in
-      // `ensureReady`.
+      // Amp's execute-mode model flags apply only when creating a thread.
       sessionConfigKey: JSON.stringify({
-        agentMode: params.agentMode,
+        selection: params.selection,
         permissionMode: params.permissionMode,
         systemPromptKey: params.systemPromptKey,
       }),
@@ -669,6 +676,7 @@ export class AmpChatRuntime implements ChatRuntime {
     try {
       this.setSupportedCommands([]);
       const response = await this.connection.loadSession({
+        ...(this.threadId ? { _meta: { ampThreadId: this.threadId } } : {}),
         cwd,
         mcpServers: [],
         sessionId,
@@ -769,21 +777,32 @@ export class AmpChatRuntime implements ChatRuntime {
 
     let configOptions = params.configOptions ?? null;
     const providerSettings = this.getProviderSettings();
-    const selectedMode = resolveAmpAgentMode(
-      typeof providerSettings.model === 'string' ? providerSettings.model : '',
-    );
+    const selection = this.resolveAmpRequestMeta(providerSettings);
     const modelOption = findSelectConfigOption(configOptions, 'model');
 
     if (
-      modelOption
-      && modelOption.currentValue !== selectedMode
-      && selectConfigHasValue(modelOption, selectedMode)
+      selection.model
+      && modelOption
+      && modelOption.currentValue !== selection.model
+      && selectConfigHasValue(modelOption, selection.model)
     ) {
       const response = await this.connection.setConfigOption({
         configId: modelOption.id,
         sessionId: params.sessionId,
         type: 'select',
-        value: selectedMode,
+        value: selection.model,
+      });
+      configOptions = response.configOptions ?? configOptions;
+    }
+
+    const thoughtLevel = extractAcpSessionThoughtLevelState({ configOptions });
+    if (selection.effort && thoughtLevel.configId && thoughtLevel.currentLevel !== selection.effort
+      && thoughtLevel.availableLevels.some(level => level.id === selection.effort)) {
+      const response = await this.connection.setConfigOption({
+        configId: thoughtLevel.configId,
+        sessionId: params.sessionId,
+        type: 'select',
+        value: selection.effort,
       });
       configOptions = response.configOptions ?? configOptions;
     }
@@ -925,9 +944,12 @@ export class AmpChatRuntime implements ChatRuntime {
 
   private resolveAmpRequestMeta(
     providerSettings: Record<string, unknown>,
-  ): { mode: AmpAgentMode } {
-    const model = typeof providerSettings.model === 'string' ? providerSettings.model : '';
-    return { mode: resolveAmpAgentMode(model) };
+  ): AmpModelSelection {
+    return resolveAmpModelSelection(
+      typeof providerSettings.model === 'string' ? providerSettings.model : '',
+      typeof providerSettings.effortLevel === 'string' ? providerSettings.effortLevel : undefined,
+      getAmpProviderSettings(this.plugin.settings).modelOptions,
+    );
   }
 
   private getAmpSystemPrompt(): string {
@@ -999,6 +1021,7 @@ export class AmpChatRuntime implements ChatRuntime {
 
   private clearActiveSession(): void {
     this.sessionId = null;
+    this.threadId = null;
     this.loadedSessionId = null;
     this.setSupportedCommands([]);
   }

@@ -18,10 +18,11 @@ function createMockPlugin(): any {
     saveSettings: jest.fn().mockResolvedValue(undefined),
     settings: {
       mediaFolder: 'media',
-      model: 'amp:high',
+      effortLevel: 'high',
+      model: 'amp:openai/gpt-6-astra',
       permissionMode: 'normal',
       providerConfigs: {
-        amp: { enabled: true },
+        amp: { enabled: true, modelOptions: 'openai/gpt-6-astra high' },
       },
       settingsProvider: 'amp',
       systemPrompt: '',
@@ -35,19 +36,17 @@ describe('AmpChatRuntime', () => {
     jest.restoreAllMocks();
   });
 
-  it('selects the current Amp mode through ACP session config', async () => {
+  it('selects an explicit model through an external adapter’s ACP config', async () => {
     const runtime = new AmpChatRuntime(createMockPlugin());
     const configOptions: AcpSessionConfigOption[] = [
       {
         category: 'model',
-        currentValue: 'medium',
-        id: 'amp-mode',
-        name: 'Amp Mode',
+        currentValue: 'default',
+        id: 'model',
+        name: 'Model',
         options: [
-          { name: 'Low', value: 'low' },
-          { name: 'Medium', value: 'medium' },
-          { name: 'High', value: 'high' },
-          { name: 'Ultra', value: 'ultra' },
+          { name: 'Default', value: 'default' },
+          { name: 'GPT', value: 'openai/gpt-6-astra' },
         ],
         type: 'select',
       },
@@ -64,7 +63,7 @@ describe('AmpChatRuntime', () => {
       },
     ];
     const selectedOptions: AcpSessionConfigOption[] = [
-      { ...configOptions[0], currentValue: 'high' } as AcpSessionConfigOption,
+      { ...configOptions[0], currentValue: 'openai/gpt-6-astra' } as AcpSessionConfigOption,
       configOptions[1]!,
     ];
     const setConfigOption = jest.fn().mockResolvedValue({ configOptions: selectedOptions });
@@ -78,21 +77,20 @@ describe('AmpChatRuntime', () => {
     });
 
     expect(setConfigOption).toHaveBeenCalledWith({
-      configId: 'amp-mode',
+      configId: 'model',
       sessionId: 'amp-session',
       type: 'select',
-      value: 'high',
+      value: 'openai/gpt-6-astra',
     });
     expect(setMode).not.toHaveBeenCalled();
   });
 
-  it('sends only the selected mode in legacy request metadata', () => {
+  it('sends an explicit model and effort to the bundled bridge', () => {
     const runtime = new AmpChatRuntime(createMockPlugin());
-
     expect((runtime as any).resolveAmpRequestMeta({
-      effortLevel: 'max',
-      model: 'amp:ultra',
-    })).toEqual({ mode: 'ultra' });
+      effortLevel: 'high',
+      model: 'amp:openai/gpt-6-astra',
+    })).toEqual({ model: 'openai/gpt-6-astra', effort: 'high' });
   });
 
   it('uses existing Amp CLI login without forcing the adapter setup flow', async () => {
@@ -113,10 +111,10 @@ describe('AmpChatRuntime', () => {
     expect(authenticate).not.toHaveBeenCalled();
   });
 
-  it('invalidates sessions by mode without retaining a separate effort value', () => {
+  it('tracks the model and effort selected for a thread', () => {
     const runtime = new AmpChatRuntime(createMockPlugin());
     const spec = (runtime as any).buildLaunchSpec({
-      agentMode: 'high',
+      selection: { model: 'openai/gpt-6-astra', effort: 'high' },
       command: 'node',
       cwd: '/tmp/vault',
       envText: '',
@@ -125,9 +123,8 @@ describe('AmpChatRuntime', () => {
     });
 
     expect(spec.args.slice(0, 2)).toEqual(['--input-type=module', '--eval']);
-    expect(spec.args[2]).toContain("const MODES = ['low', 'medium', 'high', 'ultra']");
     expect(JSON.parse(spec.sessionConfigKey)).toEqual({
-      agentMode: 'high',
+      selection: { model: 'openai/gpt-6-astra', effort: 'high' },
       permissionMode: 'normal',
       systemPromptKey: '',
     });

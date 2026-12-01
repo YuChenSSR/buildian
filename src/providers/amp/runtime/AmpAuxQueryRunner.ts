@@ -8,7 +8,8 @@ import type ClaudianPlugin from '../../../main';
 import { findCliBinaryPath } from '../../../utils/cliBinaryLocator';
 import { getEnhancedPath, parseEnvironmentVariables } from '../../../utils/env';
 import { getVaultPath } from '../../../utils/path';
-import { AMP_PROVIDER_ID, resolveAmpAgentMode } from '../models';
+import { AMP_PROVIDER_ID, resolveAmpModelSelection } from '../models';
+import { getAmpProviderSettings } from '../settings';
 import { prependAmpSystemInstructions } from './buildAmpPrompt';
 
 export class AmpAuxQueryRunner implements AuxQueryRunner {
@@ -23,7 +24,8 @@ export class AmpAuxQueryRunner implements AuxQueryRunner {
       AMP_PROVIDER_ID,
     );
     const customEnv = parseEnvironmentVariables(envText);
-    const command = findCliBinaryPath('amp', customEnv.PATH) ?? 'amp';
+    const command = customEnv.AMP_CLI_PATH?.trim() || process.env.AMP_CLI_PATH?.trim()
+      || findCliBinaryPath('amp', customEnv.PATH) || 'amp';
     const env = {
       ...process.env,
       ...customEnv,
@@ -38,6 +40,10 @@ export class AmpAuxQueryRunner implements AuxQueryRunner {
     const args = buildAmpAuxQueryArgs(
       selectedModel,
       prependAmpSystemInstructions(prompt, config.systemPrompt).trim(),
+      selectedModel === providerSettings.model && typeof providerSettings.effortLevel === 'string'
+        ? providerSettings.effortLevel
+        : undefined,
+      getAmpProviderSettings(this.plugin.settings).modelOptions,
     );
 
     return new Promise<string>((resolve, reject) => {
@@ -104,8 +110,15 @@ export class AmpAuxQueryRunner implements AuxQueryRunner {
 export function buildAmpAuxQueryArgs(
   model: string | null | undefined,
   prompt: string,
+  effort?: string,
+  modelOptions?: string,
 ): string[] {
-  return ['--mode', resolveAmpAgentMode(model), '-x', prompt];
+  const selection = resolveAmpModelSelection(model, effort, modelOptions);
+  const args = selection.model ? ['--model', selection.model] : [];
+  if (selection.effort) {
+    args.push('--effort', selection.effort);
+  }
+  return [...args, '-x', prompt];
 }
 
 function formatExitError(code: number | null, signal: string | null, stderr: string): string {

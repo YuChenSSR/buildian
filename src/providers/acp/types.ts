@@ -198,6 +198,7 @@ export interface AcpNewSessionResponse {
 }
 
 export interface AcpLoadSessionRequest {
+  _meta?: Record<string, unknown>;
   additionalDirectories?: string[];
   cwd: string;
   mcpServers: AcpMcpServer[];
@@ -298,6 +299,7 @@ export interface AcpUsage {
 }
 
 export interface AcpPromptResponse {
+  _meta?: Record<string, unknown>;
   stopReason: AcpStopReason;
   usage?: AcpUsage | null;
   userMessageId?: string | null;

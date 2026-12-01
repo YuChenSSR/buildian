@@ -14,6 +14,7 @@ export interface AmpProviderSettings {
   enabled: boolean;
   environmentHash: string;
   environmentVariables: string;
+  modelOptions: string;
 }
 
 export const DEFAULT_AMP_PROVIDER_SETTINGS: Readonly<AmpProviderSettings> = Object.freeze({
@@ -22,6 +23,7 @@ export const DEFAULT_AMP_PROVIDER_SETTINGS: Readonly<AmpProviderSettings> = Obje
   enabled: false,
   environmentHash: '',
   environmentVariables: '',
+  modelOptions: '',
 });
 
 export function getAmpProviderSettings(settings: Record<string, unknown>): AmpProviderSettings {
@@ -40,6 +42,7 @@ export function getAmpProviderSettings(settings: Record<string, unknown>): AmpPr
       ? config.cliPath
       : DEFAULT_AMP_PROVIDER_SETTINGS.cliPath,
     cliPathsByHost,
+    modelOptions: typeof config.modelOptions === 'string' ? config.modelOptions : '',
     enabled: typeof config.enabled === 'boolean'
       ? config.enabled
       : DEFAULT_AMP_PROVIDER_SETTINGS.enabled,
@@ -93,6 +96,7 @@ export function updateAmpProviderSettings(
     enabled: next.enabled,
     environmentHash: next.environmentHash,
     environmentVariables: next.environmentVariables,
+    modelOptions: next.modelOptions,
   });
 
   return next;

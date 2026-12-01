@@ -103,7 +103,7 @@ function resolveSelectItems(
   };
 }
 
-function findSessionConfigSelectOption(
+export function findSessionConfigSelectOption(
   configOptions: AcpSessionConfigOption[] | null | undefined,
   category: 'model' | 'mode' | 'thought_level',
 ): Extract<AcpSessionConfigOption, { type: 'select' }> | null {

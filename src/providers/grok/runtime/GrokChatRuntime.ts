@@ -42,6 +42,7 @@ import {
   type AcpRequestPermissionResponse,
   type AcpSessionConfigOption,
   type AcpSessionModelState,
+  type AcpSessionModeState,
   type AcpSessionNotification,
   AcpSessionUpdateNormalizer,
   AcpSubprocess,
@@ -50,6 +51,10 @@ import {
   type AcpWriteTextFileRequest,
   buildAcpUsageInfo,
   extractAcpSessionModelState,
+  extractAcpSessionModeState,
+  extractAcpSessionThoughtLevelState,
+  findSessionConfigSelectOption,
+  flattenAcpSessionConfigSelectOptions,
 } from '../../acp';
 import { GROK_PROVIDER_CAPABILITIES } from '../capabilities';
 import {
@@ -67,6 +72,7 @@ import {
 import type { GrokProviderState } from '../types';
 import { getGrokState } from '../types';
 import { buildGrokPromptBlocks, buildGrokPromptText } from './buildGrokPrompt';
+import { probeUnifiedGrokCli } from './grokCliVersion';
 
 interface ActiveTurn {
   queue: StreamChunkQueue;
@@ -79,6 +85,7 @@ interface GrokLaunchSpec {
   cwd: string;
   env: NodeJS.ProcessEnv;
   launchKey: string;
+  unified: boolean;
 }
 
 class StreamChunkQueue {
@@ -134,6 +141,7 @@ export class GrokChatRuntime implements ChatRuntime {
   private connection: AcpClientConnection | null = null;
   private contextUsage: AcpUsageUpdate | null = null;
   private currentLaunchKey: string | null = null;
+  private cliProbe: { key: string; result: Promise<boolean> } | null = null;
   private currentTurnMetadata: ChatTurnMetadata = {};
   private loadedSessionId: string | null = null;
   private process: AcpSubprocess | null = null;
@@ -147,6 +155,7 @@ export class GrokChatRuntime implements ChatRuntime {
   private readonly supportedCommandWaiters: Array<(commands: SlashCommand[]) => void> = [];
   private supportedCommands: SlashCommand[] = [];
   private transport: AcpJsonRpcTransport | null = null;
+  private unifiedCli = false;
   private unregisterTransportClose: (() => void) | null = null;
 
   constructor(private readonly plugin: ClaudianPlugin) {}
@@ -210,6 +219,14 @@ export class GrokChatRuntime implements ChatRuntime {
     const resolvedCliPath = this.plugin.getResolvedProviderCliPath('grok') ?? 'grok';
     const providerSettings = this.getProviderSettings();
     const envText = getRuntimeEnvironmentText(this.plugin.settings, 'grok');
+    const probeKey = JSON.stringify([resolvedCliPath, cwd, envText]);
+    if (this.cliProbe?.key !== probeKey || options?.force) {
+      this.cliProbe = {
+        key: probeKey,
+        result: probeUnifiedGrokCli(resolvedCliPath, cwd, this.buildEnvironment(resolvedCliPath, envText)),
+      };
+    }
+    const unified = await this.cliProbe.result;
     const launchSpec = this.buildLaunchSpec({
       command: resolvedCliPath,
       cwd,
@@ -217,6 +234,7 @@ export class GrokChatRuntime implements ChatRuntime {
       envText,
       model: this.resolveSelectedRawModelId(providerSettings),
       permissionMode: this.resolvePermissionMode(providerSettings),
+      unified,
     });
 
     const shouldRestart = !this.process
@@ -229,7 +247,13 @@ export class GrokChatRuntime implements ChatRuntime {
 
     if (shouldRestart) {
       await this.shutdownProcess();
-      await this.startProcess(launchSpec);
+      try {
+        await this.startProcess(launchSpec);
+      } catch (error) {
+        const message = this.formatRuntimeError(error);
+        await this.shutdownProcess();
+        throw new Error(message, { cause: error });
+      }
       this.currentLaunchKey = launchSpec.launchKey;
       this.loadedSessionId = null;
     }
@@ -466,6 +490,15 @@ export class GrokChatRuntime implements ChatRuntime {
     return null;
   }
 
+  private buildEnvironment(command: string, envText: string): NodeJS.ProcessEnv {
+    const customEnv = parseEnvironmentVariables(envText);
+    return {
+      ...process.env,
+      ...customEnv,
+      PATH: getEnhancedPath(customEnv.PATH, path.isAbsolute(command) ? command : undefined),
+    };
+  }
+
   private buildLaunchSpec(params: {
     command: string;
     cwd: string;
@@ -473,41 +506,49 @@ export class GrokChatRuntime implements ChatRuntime {
     envText: string;
     model: string | null;
     permissionMode: string;
+    unified?: boolean;
   }): GrokLaunchSpec {
-    const rootArgs = ['--no-auto-update'];
-    if (params.permissionMode === 'plan') {
-      rootArgs.push('--permission-mode', 'plan');
+    const unified = params.unified === true;
+    const args: string[] = [];
+    if (unified) {
+      if (params.model && params.model !== GROK_DEFAULT_MODEL_ID) {
+        args.push('--model', params.model);
+      }
+      if (params.permissionMode === 'plan') {
+        args.push('--plan');
+      } else if (params.permissionMode === 'yolo') {
+        args.push('--force');
+      }
+      args.push('acp');
+    } else {
+      args.push('--no-auto-update');
+      if (params.permissionMode === 'plan') {
+        args.push('--permission-mode', 'plan');
+      }
+      args.push('agent');
+      if (params.model) {
+        args.push('--model', params.model);
+      }
+      if (params.effort) {
+        args.push('--reasoning-effort', params.effort);
+      }
+      if (params.permissionMode === 'yolo') {
+        args.push('--always-approve');
+      }
+      args.push('stdio');
     }
-
-    const agentArgs = ['agent'];
-    if (params.model) {
-      agentArgs.push('--model', params.model);
-    }
-    if (params.effort) {
-      agentArgs.push('--reasoning-effort', params.effort);
-    }
-    if (params.permissionMode === 'yolo') {
-      agentArgs.push('--always-approve');
-    }
-    agentArgs.push('stdio');
-
-    const customEnv = parseEnvironmentVariables(params.envText);
-    const env = {
-      ...process.env,
-      ...customEnv,
-      PATH: getEnhancedPath(customEnv.PATH, path.isAbsolute(params.command) ? params.command : undefined),
-    };
-    const args = [...rootArgs, ...agentArgs];
 
     return {
       args,
       command: params.command,
       cwd: params.cwd,
-      env,
+      env: this.buildEnvironment(params.command, params.envText),
+      unified,
       launchKey: JSON.stringify({
         args,
         command: params.command,
         cwd: params.cwd,
+        effort: params.effort,
         envText: params.envText,
       }),
     };
@@ -552,12 +593,13 @@ export class GrokChatRuntime implements ChatRuntime {
 
     this.transport.start();
     const initResponse = await this.connection.initialize();
-    await this.authenticate(initResponse);
+    this.unifiedCli = launchSpec.unified;
+    await this.authenticate(initResponse, this.unifiedCli);
     await this.syncInitializeMetadata(initResponse);
     this.setReady(true);
   }
 
-  private async authenticate(initResponse: AcpInitializeResponse): Promise<void> {
+  private async authenticate(initResponse: AcpInitializeResponse, unified = false): Promise<void> {
     const methods = initResponse.authMethods ?? [];
     if (methods.length === 0) {
       return;
@@ -566,6 +608,10 @@ export class GrokChatRuntime implements ChatRuntime {
     const method = methods.find(entry => entry.id === 'cached_token')
       ?? methods.find(entry => entry.id === 'xai.api_key');
     if (!method) {
+      if (unified) {
+        // Unified Grok can use an existing CLI login even when it advertises interactive methods.
+        return;
+      }
       throw new Error('Grok is not authenticated. Run `grok login` in a terminal, then try again.');
     }
 
@@ -610,12 +656,16 @@ export class GrokChatRuntime implements ChatRuntime {
       this.loadedSessionId = response.sessionId;
       this.sessionId = response.sessionId;
       this.sessionCwds.set(response.sessionId, cwd);
-      await this.syncSessionModelState({
-        configOptions: response.configOptions ?? null,
-        models: response.models ?? null,
-      });
+      const configOptions = this.unifiedCli
+        ? await this.applyUnifiedSessionConfig(response.sessionId, response.configOptions, response.modes)
+        : response.configOptions;
+      await this.syncSessionModelState({ configOptions, models: response.models });
       return response.sessionId;
-    } catch {
+    } catch (error) {
+      this.clearActiveSession();
+      if (this.unifiedCli && error instanceof Error && /authenticat|sign[ -]?in|login/i.test(error.message)) {
+        throw new Error('Grok is not authenticated. Run `grok login` in a terminal, then try again.', { cause: error });
+      }
       return null;
     }
   }
@@ -636,14 +686,56 @@ export class GrokChatRuntime implements ChatRuntime {
       this.loadedSessionId = response.sessionId;
       this.sessionId = response.sessionId;
       this.sessionCwds.set(response.sessionId, cwd);
-      await this.syncSessionModelState({
-        configOptions: response.configOptions ?? null,
-        models: response.models ?? null,
-      });
+      const configOptions = this.unifiedCli
+        ? await this.applyUnifiedSessionConfig(response.sessionId, response.configOptions, response.modes)
+        : response.configOptions;
+      await this.syncSessionModelState({ configOptions, models: response.models });
       return true;
     } catch {
       return false;
     }
+  }
+
+  private async applyUnifiedSessionConfig(
+    sessionId: string,
+    options?: AcpSessionConfigOption[] | null,
+    modes?: AcpSessionModeState | null,
+  ): Promise<AcpSessionConfigOption[] | null | undefined> {
+    const connection = this.connection;
+    if (!connection) {
+      return options;
+    }
+
+    const settings = this.getProviderSettings();
+    const model = this.resolveSelectedRawModelId(settings);
+    const modelOption = findSessionConfigSelectOption(options, 'model');
+    let configOptions = options;
+    if (model && model !== GROK_DEFAULT_MODEL_ID && modelOption && modelOption.currentValue !== model
+      && flattenAcpSessionConfigSelectOptions(modelOption.options).some(option => option.value === model)) {
+      const response = await connection.setConfigOption({ configId: modelOption.id, sessionId, type: 'select', value: model });
+      configOptions = response.configOptions ?? configOptions;
+    }
+
+    const effort = this.resolveSelectedEffort(settings);
+    const thoughtLevel = extractAcpSessionThoughtLevelState({ configOptions });
+    if (thoughtLevel.configId && thoughtLevel.currentLevel !== effort
+      && thoughtLevel.availableLevels.some(level => level.id === effort)) {
+      const response = await connection.setConfigOption({ configId: thoughtLevel.configId, sessionId, type: 'select', value: effort });
+      configOptions = response.configOptions ?? configOptions;
+    }
+
+    const mode = this.resolvePermissionMode(settings) === 'plan' ? 'plan' : 'agent';
+    const modeState = extractAcpSessionModeState({ configOptions, modes });
+    if (modeState.currentModeId !== mode && modeState.availableModes.some(option => option.id === mode)) {
+      const modeOption = findSessionConfigSelectOption(configOptions, 'mode');
+      if (modeOption) {
+        const response = await connection.setConfigOption({ configId: modeOption.id, sessionId, type: 'select', value: mode });
+        configOptions = response.configOptions ?? configOptions;
+      } else {
+        await connection.setMode({ modeId: mode, sessionId });
+      }
+    }
+    return configOptions;
   }
 
   private async handleSessionNotification(notification: AcpSessionNotification): Promise<void> {

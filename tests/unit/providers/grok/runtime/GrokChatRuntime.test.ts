@@ -83,6 +83,45 @@ describe('GrokChatRuntime', () => {
     ]);
   });
 
+  it('launches the unified 2.x ACP entry point with the current CLI mode flag', () => {
+    const runtime = new GrokChatRuntime(createMockPlugin());
+    const spec = (runtime as any).buildLaunchSpec({
+      command: 'grok', cwd: '/tmp/vault', effort: 'high', envText: '',
+      model: 'grok-build', permissionMode: 'plan', unified: true,
+    });
+    expect(spec.args).toEqual(['--plan', 'acp']);
+  });
+
+  it('uses unified login state when the agent advertises non-legacy auth methods', async () => {
+    const runtime = new GrokChatRuntime(createMockPlugin());
+    const authenticate = jest.fn();
+    (runtime as any).connection = { authenticate };
+    await (runtime as any).authenticate({
+      authMethods: [{ id: 'cursor_login', name: 'Login' }],
+      protocolVersion: 1,
+    }, true);
+    expect(authenticate).not.toHaveBeenCalled();
+  });
+
+  it('applies the effort advertised for a unified session', async () => {
+    const runtime = new GrokChatRuntime(createMockPlugin());
+    const setConfigOption = jest.fn().mockResolvedValue({});
+    (runtime as any).connection = { setConfigOption };
+    jest.spyOn(runtime as any, 'getProviderSettings').mockReturnValue({
+      model: 'grok:grok-build', effortLevel: 'xhigh',
+    });
+
+    await (runtime as any).applyUnifiedSessionConfig('grok-session', [{
+      category: 'thought_level', currentValue: 'high', id: 'effort', name: 'Effort',
+      options: [{ name: 'High', value: 'high' }, { name: 'Extra high', value: 'xhigh' }],
+      type: 'select',
+    }]);
+
+    expect(setConfigOption).toHaveBeenCalledWith({
+      configId: 'effort', sessionId: 'grok-session', type: 'select', value: 'xhigh',
+    });
+  });
+
   it('authenticates with cached Grok login state in headless mode', async () => {
     const runtime = new GrokChatRuntime(createMockPlugin());
     const authenticate = jest.fn().mockResolvedValue({});

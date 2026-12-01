@@ -9,12 +9,11 @@ import {
   buildDroidDefaultModelOptions,
   decodeDroidModelId,
   DROID_DEFAULT_MODEL_ID,
-  DROID_DEFAULT_REASONING_LEVEL,
+  DROID_MODEL_DEFAULT_EFFORT,
   DROID_PROVIDER_ID,
   encodeDroidModelId,
   getDroidReasoningOptions,
   isDroidModelSelectionId,
-  normalizeDroidReasoningLevel,
   normalizeRawModelId,
 } from '../models';
 import {
@@ -109,21 +108,24 @@ export const droidChatUIConfig: ProviderChatUIConfig = {
     return isDroidModelSelectionId(model);
   },
 
-  getReasoningOptions(model: string): ProviderReasoningOption[] {
-    return isDroidModelSelectionId(model) ? getDroidReasoningOptions() : [];
+  getReasoningOptions(model: string, settings: Record<string, unknown>): ProviderReasoningOption[] {
+    if (!isDroidModelSelectionId(model)) {
+      return [];
+    }
+    const rawId = normalizeRawModelId(model);
+    const levels = getDroidProviderSettings(settings).reasoningLevelsByModel[rawId];
+    return [
+      { label: 'Model default', value: DROID_MODEL_DEFAULT_EFFORT },
+      ...getDroidReasoningOptions(Array.isArray(levels) ? levels : undefined),
+    ];
   },
 
   getDefaultReasoningValue(model: string, settings: Record<string, unknown>): string {
-    const rawId = normalizeDecodedRawModelId(model);
-    if (!rawId) {
-      return DROID_DEFAULT_REASONING_LEVEL;
-    }
-
-    const droidSettings = getDroidProviderSettings(settings);
-    return normalizeDroidReasoningLevel(
-      droidSettings.preferredEffortByModel[rawId]
-        ?? DROID_DEFAULT_REASONING_LEVEL,
-    );
+    const rawId = normalizeRawModelId(model);
+    const preferred = getDroidProviderSettings(settings).preferredEffortByModel[rawId];
+    return preferred && this.getReasoningOptions(model, settings).some(option => option.value === preferred)
+      ? preferred
+      : DROID_MODEL_DEFAULT_EFFORT;
   },
 
   getContextWindowSize(
@@ -151,7 +153,7 @@ export const droidChatUIConfig: ProviderChatUIConfig = {
     const settingsBag = settings as Record<string, unknown>;
     const rawId = normalizeDecodedRawModelId(model);
     if (!rawId) {
-      settingsBag.effortLevel = DROID_DEFAULT_REASONING_LEVEL;
+      settingsBag.effortLevel = DROID_MODEL_DEFAULT_EFFORT;
       return;
     }
 
@@ -164,21 +166,24 @@ export const droidChatUIConfig: ProviderChatUIConfig = {
       return;
     }
 
-    const rawId = normalizeDecodedRawModelId(model);
-    if (!rawId) {
+    if (!isDroidModelSelectionId(model)) {
       return;
     }
+    const rawId = normalizeRawModelId(model);
 
     const settingsBag = settings as Record<string, unknown>;
     const nextPreferred = {
       ...getDroidProviderSettings(settingsBag).preferredEffortByModel,
     };
-    const normalized = normalizeDroidReasoningLevel(value);
-    if (normalized === DROID_DEFAULT_REASONING_LEVEL) {
+    if (!this.getReasoningOptions(model, settingsBag).some(option => option.value === value)) {
+      return;
+    }
+    if (value === DROID_MODEL_DEFAULT_EFFORT) {
       delete nextPreferred[rawId];
     } else {
-      nextPreferred[rawId] = normalized;
+      nextPreferred[rawId] = value;
     }
+    settingsBag.effortLevel = value;
     updateDroidProviderSettings(settingsBag, { preferredEffortByModel: nextPreferred });
   },
 

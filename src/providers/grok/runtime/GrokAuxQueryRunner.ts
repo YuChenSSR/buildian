@@ -6,15 +6,16 @@ import { getRuntimeEnvironmentText } from '../../../core/providers/providerEnvir
 import type ClaudianPlugin from '../../../main';
 import { getEnhancedPath, parseEnvironmentVariables } from '../../../utils/env';
 import { getVaultPath } from '../../../utils/path';
-import { decodeGrokModelId } from '../models';
+import { decodeGrokModelId, GROK_DEFAULT_MODEL_ID } from '../models';
 import { grokChatUIConfig } from '../ui/GrokChatUIConfig';
+import { probeUnifiedGrokCli } from './grokCliVersion';
 
 export class GrokAuxQueryRunner implements AuxQueryRunner {
   private activeProcess: ChildProcessWithoutNullStreams | null = null;
 
   constructor(private readonly plugin: ClaudianPlugin) {}
 
-  query(config: AuxQueryConfig, prompt: string): Promise<string> {
+  async query(config: AuxQueryConfig, prompt: string): Promise<string> {
     const cwd = getVaultPath(this.plugin.app) ?? process.cwd();
     const command = this.plugin.getResolvedProviderCliPath('grok') ?? 'grok';
     const envText = getRuntimeEnvironmentText(
@@ -27,7 +28,11 @@ export class GrokAuxQueryRunner implements AuxQueryRunner {
       ...customEnv,
       PATH: getEnhancedPath(customEnv.PATH, path.isAbsolute(command) ? command : undefined),
     };
-    const args = this.buildArgs(config, prompt);
+    const unified = await probeUnifiedGrokCli(command, cwd, env);
+    if (config.abortController?.signal.aborted) {
+      throw new Error('Cancelled');
+    }
+    const args = this.buildArgs(config, prompt, unified);
 
     return new Promise<string>((resolve, reject) => {
       const proc = spawn(command, args, {
@@ -89,7 +94,17 @@ export class GrokAuxQueryRunner implements AuxQueryRunner {
     this.activeProcess = null;
   }
 
-  private buildArgs(config: AuxQueryConfig, prompt: string): string[] {
+  private buildArgs(config: AuxQueryConfig, prompt: string, unified: boolean): string[] {
+    const rawModel = this.resolveSelectedRawModel(config.model);
+    if (unified) {
+      const args = ['--mode', 'ask'];
+      if (rawModel && rawModel !== GROK_DEFAULT_MODEL_ID) {
+        args.push('--model', rawModel);
+      }
+      args.push('-p', [config.systemPrompt.trim(), prompt].filter(Boolean).join('\n\n'));
+      return args;
+    }
+
     const args = [
       '--no-auto-update',
       '--no-memory',
@@ -101,7 +116,6 @@ export class GrokAuxQueryRunner implements AuxQueryRunner {
       config.systemPrompt,
       '--verbatim',
     ];
-    const rawModel = this.resolveSelectedRawModel(config.model);
     if (rawModel) {
       args.push('--model', rawModel);
     }

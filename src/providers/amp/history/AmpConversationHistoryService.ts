@@ -7,8 +7,7 @@ export class AmpConversationHistoryService implements ProviderConversationHistor
     _conversation: Conversation,
     _vaultPath: string | null,
   ): Promise<void> {
-    // The Amp ACP adapters do not expose durable ACP session loading. Claudian keeps
-    // local messages and bootstraps a fresh adapter session after restart.
+    // Buildian stores the transcript locally, even when the adapter can resume the Amp thread.
   }
 
   async deleteConversationSession(
@@ -39,6 +38,7 @@ export class AmpConversationHistoryService implements ProviderConversationHistor
   ): Record<string, unknown> | undefined {
     const state = getAmpState(conversation.providerState);
     const providerState: AmpProviderState = {
+      ...(state.threadId ? { threadId: state.threadId } : {}),
       ...(state.agentVersion ? { agentVersion: state.agentVersion } : {}),
       ...(state.sessionConfigKey ? { sessionConfigKey: state.sessionConfigKey } : {}),
     };

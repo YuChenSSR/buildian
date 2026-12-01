@@ -7,10 +7,13 @@ import type {
 import { AMP_PROVIDER_ICON } from '../../../shared/icons';
 import {
   AMP_CONTEXT_WINDOW,
+  AMP_MODEL_ID,
   buildAmpModelOptions,
+  getAmpReasoningOptions,
   isAmpModelSelectionId,
   normalizeAmpModelId,
 } from '../models';
+import { getAmpProviderSettings } from '../settings';
 
 const AMP_PERMISSION_MODE_TOGGLE: ProviderPermissionModeToggleConfig = {
   inactiveValue: 'normal',
@@ -20,24 +23,29 @@ const AMP_PERMISSION_MODE_TOGGLE: ProviderPermissionModeToggleConfig = {
 };
 
 export const ampChatUIConfig: ProviderChatUIConfig = {
-  getModelOptions(_settings): ProviderUIOption[] {
-    return buildAmpModelOptions();
+  getModelOptions(settings): ProviderUIOption[] {
+    const options = buildAmpModelOptions(getAmpProviderSettings(settings).modelOptions);
+    const model = typeof settings.model === 'string' ? normalizeAmpModelId(settings.model) : '';
+    if (isAmpModelSelectionId(model) && !options.some(option => option.value === model)) {
+      options.push({ label: model.slice('amp:'.length), value: model });
+    }
+    return options;
   },
 
   ownsModel(model: string): boolean {
     return isAmpModelSelectionId(model);
   },
 
-  isAdaptiveReasoningModel(_model: string): boolean {
-    return false;
+  isAdaptiveReasoningModel(model: string, settings: Record<string, unknown>): boolean {
+    return this.getReasoningOptions(model, settings).length > 0;
   },
 
-  getReasoningOptions(_model: string): ProviderReasoningOption[] {
-    return [];
+  getReasoningOptions(model: string, settings: Record<string, unknown>): ProviderReasoningOption[] {
+    return getAmpReasoningOptions(model, getAmpProviderSettings(settings).modelOptions);
   },
 
-  getDefaultReasoningValue(_model: string): string {
-    return '';
+  getDefaultReasoningValue(model: string, settings: Record<string, unknown>): string {
+    return this.isAdaptiveReasoningModel(model, settings) ? 'default' : '';
   },
 
   getContextWindowSize(
@@ -48,7 +56,7 @@ export const ampChatUIConfig: ProviderChatUIConfig = {
   },
 
   isDefaultModel(model: string): boolean {
-    return isAmpModelSelectionId(model);
+    return normalizeAmpModelId(model) === AMP_MODEL_ID;
   },
 
   applyModelDefaults(model: string, settings: unknown): void {
@@ -58,10 +66,18 @@ export const ampChatUIConfig: ProviderChatUIConfig = {
 
     const settingsBag = settings as Record<string, unknown>;
     settingsBag.model = normalizeAmpModelId(model);
-    settingsBag.effortLevel = '';
+    settingsBag.effortLevel = this.getDefaultReasoningValue(model, settingsBag);
   },
 
-  applyReasoningSelection(_model: string, _value: string, _settings: unknown): void {},
+  applyReasoningSelection(model: string, value: string, settings: unknown): void {
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+      return;
+    }
+    const settingsBag = settings as Record<string, unknown>;
+    if (this.getReasoningOptions(model, settingsBag).some(option => option.value === value)) {
+      settingsBag.effortLevel = value;
+    }
+  },
 
   normalizeModelVariant(model: string): string {
     return isAmpModelSelectionId(model) ? normalizeAmpModelId(model) : model;

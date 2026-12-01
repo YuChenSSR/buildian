@@ -1,23 +1,16 @@
 import { ampChatUIConfig } from '@/providers/amp/ui/AmpChatUIConfig';
 
 describe('ampChatUIConfig', () => {
-  it('treats capability as part of the mode instead of a separate effort control', () => {
-    expect(ampChatUIConfig.isAdaptiveReasoningModel('amp:ultra', {})).toBe(false);
-    expect(ampChatUIConfig.getReasoningOptions('amp:ultra', {})).toEqual([]);
-    expect(ampChatUIConfig.getDefaultReasoningValue('amp:ultra', {})).toBe('');
+  it('only offers configured effort levels for explicit models', () => {
+    const settings = { providerConfigs: { amp: { modelOptions: 'openai/gpt-6-astra medium high' } } };
+    expect(ampChatUIConfig.getReasoningOptions('amp', settings)).toEqual([]);
+    expect(ampChatUIConfig.getReasoningOptions('amp:openai/gpt-6-astra', settings)
+      .map(option => option.value)).toEqual(['default', 'medium', 'high']);
   });
 
-  it('clears stale effort when applying an Amp mode', () => {
-    const settings: Record<string, unknown> = {
-      effortLevel: 'max',
-      model: 'amp',
-    };
-
+  it('migrates the legacy Dial to Amp default and clears stale effort', () => {
+    const settings: Record<string, unknown> = { effortLevel: 'max', model: 'amp' };
     ampChatUIConfig.applyModelDefaults('amp:high', settings);
-
-    expect(settings).toMatchObject({
-      effortLevel: '',
-      model: 'amp:high',
-    });
+    expect(settings).toMatchObject({ effortLevel: '', model: 'amp' });
   });
 });

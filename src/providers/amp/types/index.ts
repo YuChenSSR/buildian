@@ -1,6 +1,11 @@
+export function isAmpThreadId(value: unknown): value is string {
+  return typeof value === 'string' && /^T-[a-z\d-]+$/i.test(value);
+}
+
 export interface AmpProviderState {
   agentVersion?: string;
   sessionConfigKey?: string;
+  threadId?: string;
 }
 
 export function getAmpState(
@@ -11,6 +16,7 @@ export function getAmpState(
   }
 
   return {
+    ...(isAmpThreadId(providerState.threadId) ? { threadId: providerState.threadId } : {}),
     ...(typeof providerState.agentVersion === 'string'
       ? { agentVersion: providerState.agentVersion }
       : {}),
